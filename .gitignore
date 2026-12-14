@@ -1,0 +1,10 @@
+# binary
+go-wabot
+
+# database sesi whatsmeow
+whatsmeow.db
+whatsmeow.db-*
+
+# editor
+.idea/
+.vscode/
