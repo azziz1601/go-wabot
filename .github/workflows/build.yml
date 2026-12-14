@@ -25,8 +25,18 @@ jobs:
           restore-keys: |
             go-build-${{ runner.os }}-
 
-      - name: Build
-        run: go build ./...
-
       - name: Vet
         run: go vet ./...
+
+      - name: Build (linux/amd64, static/musl-friendly)
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: 0
+        run: go build -trimpath -o go-wabot .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-wabot-linux-amd64
+          path: go-wabot
