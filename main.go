@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"runtime"
 	"strings"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -21,6 +23,9 @@ var client *whatsmeow.Client
 
 // owners menyimpan daftar nomor owner yang boleh menjalankan perintah admin.
 var owners *OwnerManager
+
+// startTime mencatat kapan bot mulai jalan, untuk perhitungan uptime.
+var startTime = time.Now()
 
 func main() {
 	ctx := context.Background()
@@ -85,6 +90,7 @@ func handleEvent(evt interface{}) {
 // dispatch mengurai perintah "/cmd arg1 arg2" dan menjalankannya.
 func dispatch(evt *events.Message, text string) {
 	ctx := context.Background()
+	cmdStart := time.Now()
 	parts := strings.Fields(text)
 	cmd := strings.ToLower(strings.TrimPrefix(parts[0], "/"))
 	args := parts[1:]
@@ -92,6 +98,8 @@ func dispatch(evt *events.Message, text string) {
 	isOwner := owners.IsOwner(evt.Info.Sender)
 
 	switch cmd {
+	case "ping":
+		reply(chat, pingDetail(ctx, cmdStart))
 	// --- manajemen owner ---
 	case "owner":
 		if len(args) == 0 {
@@ -174,6 +182,33 @@ func extractText(msg *waE2E.Message) string {
 		return ext.GetText()
 	}
 	return ""
+}
+
+// pingDetail menyusun laporan status bot yang lebih rinci.
+func pingDetail(ctx context.Context, start time.Time) string {
+	groups, _ := client.GetJoinedGroups(ctx)
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	return fmt.Sprintf(
+		"pong!\nlatensi: %s\nuptime: %s\ngrup: %d\nowner: %d\ngoroutine: %d\nmem.heap: %s\ngo: %s",
+		time.Since(start).Round(time.Millisecond),
+		time.Since(startTime).Round(time.Second),
+		len(groups), len(owners.List()), runtime.NumGoroutine(),
+		humanBytes(mem.HeapAlloc), runtime.Version(),
+	)
+}
+
+func humanBytes(b uint64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := uint64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
 func reply(to types.JID, text string) {
