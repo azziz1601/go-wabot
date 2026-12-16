@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"flag"
 	"fmt"
 	"log"
@@ -52,9 +53,17 @@ func main() {
 	if dbPath == "" {
 		dbPath = "whatsmeow.db"
 	}
-	container, err := sqlstore.New(ctx, "sqlite", "file:"+dbPath+"?_pragma=foreign_keys(1)", logger.Sub("DB"))
+	dsn := "file:" + dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	rawDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		log.Fatalf("gagal membuka database: %v", err)
+	}
+	rawDB.SetMaxOpenConns(1)
+	rawDB.SetMaxIdleConns(1)
+
+	container := sqlstore.NewWithDB(rawDB, "sqlite", logger.Sub("DB"))
+	if err := container.Upgrade(ctx); err != nil {
+		log.Fatalf("gagal upgrade database: %v", err)
 	}
 
 	deviceStore, err := container.GetFirstDevice(ctx)
@@ -437,31 +446,36 @@ func quoteContext(evt *events.Message) *waE2E.ContextInfo {
 	if evt == nil {
 		return nil
 	}
-	return &waE2E.ContextInfo{
-		StanzaID:      ptr(evt.Info.ID),
-		Participant:   ptr(evt.Info.Sender.String()),
-		QuotedMessage: evt.Message,
+	ci := &waE2E.ContextInfo{
+		StanzaID:    ptr(evt.Info.ID),
+		Participant: ptr(evt.Info.Sender.ToNonAD().String()),
 	}
+	if q := extractText(evt.Message); q != "" {
+		ci.QuotedMessage = &waE2E.Message{Conversation: ptr(q)}
+	}
+	return ci
 }
 
 func reply(to types.JID, text string) {
-	_, err := client.SendMessage(context.Background(), to, &waE2E.Message{
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := client.SendMessage(ctx, to, &waE2E.Message{
 		Conversation: &text,
-	})
-	if err != nil {
-		log.Printf("gagal membalas: %v", err)
+	}); err != nil {
+		log.Printf("gagal membalas ke %s: %v", to, err)
 	}
 }
 
 func replyQuote(evt *events.Message, text string) {
-	_, err := client.SendMessage(context.Background(), evt.Info.Chat, &waE2E.Message{
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := client.SendMessage(ctx, evt.Info.Chat, &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text:        &text,
 			ContextInfo: quoteContext(evt),
 		},
-	})
-	if err != nil {
-		log.Printf("gagal membalas: %v", err)
+	}); err != nil {
+		log.Printf("gagal membalas ke %s: %v", evt.Info.Chat, err)
 	}
 }
 

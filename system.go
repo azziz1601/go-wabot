@@ -61,7 +61,9 @@ func botMemoryStat() string {
 }
 
 func pingDetail(ctx context.Context, start time.Time) string {
-	groups, _ := client.GetJoinedGroups(ctx)
+	gCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	groups, _ := client.GetJoinedGroups(gCtx)
 	return fmt.Sprintf(
 		"pong!\n• Latensi  : %s\n• Uptime   : %s\n• Build    : %s\n• Grup     : %d\n• Owner    : %d\n• Goroutine: %d\n• Memori   : %s\n• Go       : %s",
 		time.Since(start).Round(time.Millisecond),
