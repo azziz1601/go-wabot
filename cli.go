@@ -92,7 +92,7 @@ func parseCLIArgs(rawArgs []string) cliOptions {
 	} else if opts.Foreground {
 		opts.Command = "run"
 	} else {
-		opts.Command = "help"
+		opts.Command = "tui"
 	}
 	return opts
 }
@@ -324,6 +324,8 @@ func runCLICommand(opts cliOptions, paths botPaths) int {
 	}
 
 	switch opts.Command {
+	case "tui", "ui":
+		return runTUI(paths)
 	case "stop":
 		return cliStop(paths)
 	case "restart":
@@ -358,9 +360,11 @@ func printCLIHelp(dataDir string) {
 	fmt.Printf(`go-wabot (%s) - Bot WhatsApp berbasis Go (whatsmeow)
 
 PENGGUNAAN:
-  go-wabot <perintah> [opsi]
+  go-wabot                 Buka dashboard TUI interaktif
+  go-wabot <perintah>      Jalankan perintah CLI langsung
 
 PERINTAH UTAMA:
+  tui                      Buka dashboard TUI interaktif (default)
   pair [nomor] [-bg]       Pairing WhatsApp (-bg otomatis jalan di background)
   run [-fg]                Jalankan bot yang sudah pairing di background
   stop                     Hentikan bot yang berjalan di background

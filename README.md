@@ -10,8 +10,9 @@ Bot WhatsApp berbasis Golang ([whatsmeow](https://github.com/tulir/whatsmeow)) d
 - **System**: `/ping`, `/uptime`, `/help` (`/menu`).
 - **Owner & Grup**: `/owner`, `/private`, `/gc`, `/online` (FF online checker & watcher), `/autoupdate`, `/update`, `/gi`, `/invite`, `/add`, `/remove`, `/promote`, `/demote`, `/leave`.
 
-## Penggunaan CLI (`/usr/local/bin/go-wabot`)
+## Penggunaan TUI & CLI (`/usr/local/bin/go-wabot`)
 ```bash
+go-wabot                        # Buka dashboard TUI interaktif (kontrol, log, akses, FF, skor)
 go-wabot pair 6281234567890 -bg # Pairing lalu otomatis jalan di background
 go-wabot log                    # Pantau output log secara realtime (Ctrl+C keluar)
 go-wabot stop                   # Hentikan bot di background

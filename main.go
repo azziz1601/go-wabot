@@ -64,7 +64,7 @@ func main() {
 	}
 
 	if opts.Command == "run" || opts.Command == "start" {
-		if pid := readAlivePID(paths.PIDPath); pid > 0 {
+		if pid := readAlivePID(paths.PIDPath); pid > 0 && pid != os.Getpid() {
 			fmt.Printf("Bot sudah berjalan di background (PID %d).\nPantau log: go-wabot log\nHentikan  : go-wabot stop\n", pid)
 			return
 		}
