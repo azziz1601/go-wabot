@@ -21,22 +21,48 @@ type OwnerManager struct {
 func NewOwnerManager(path string) *OwnerManager {
 	om := &OwnerManager{path: path, owners: map[string]bool{}}
 	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &om.owners)
+		raw := map[string]bool{}
+		if json.Unmarshal(data, &raw) == nil {
+			for k, v := range raw {
+				if !v {
+					continue
+				}
+				if p := normalizePhoneNumber(k); p != "" {
+					om.owners[p] = true
+				} else if d := normalizeDigits(k); d != "" {
+					om.owners[d] = true
+				}
+			}
+		}
 	}
-	if envOwner := normalizeDigits(os.Getenv("WA_OWNER")); envOwner != "" {
-		om.owners[envOwner] = true
-		om.save()
+	if rawEnv := strings.TrimSpace(os.Getenv("WA_OWNER")); rawEnv != "" {
+		if envOwner := normalizePhoneNumber(rawEnv); envOwner != "" {
+			om.owners[envOwner] = true
+			om.save()
+		} else if envDigits := normalizeDigits(rawEnv); envDigits != "" {
+			om.owners[envDigits] = true
+			om.save()
+		}
 	}
 	return om
 }
 
 func (o *OwnerManager) IsOwner(jid types.JID) bool {
+	if jid.User == "" {
+		return false
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.owners[jid.User] {
 		return true
 	}
-	return o.owners[normalizeDigits(jid.User)]
+	if d := normalizeDigits(jid.User); d != "" && o.owners[d] {
+		return true
+	}
+	if p := normalizePhoneNumber(jid.User); p != "" && o.owners[p] {
+		return true
+	}
+	return false
 }
 
 func (o *OwnerManager) HasAny() bool {
@@ -90,16 +116,46 @@ func (o *OwnerManager) save() {
 	_ = os.WriteFile(o.path, data, 0o600)
 }
 
+func botOwnerPhone() string {
+	if client == nil || client.Store == nil || client.Store.ID == nil {
+		return ""
+	}
+	if p := normalizePhoneNumber(client.Store.ID.User); p != "" {
+		return p
+	}
+	return normalizeDigits(client.Store.ID.User)
+}
+
+func ensureBotOwner() {
+	if owners == nil {
+		return
+	}
+	if p := botOwnerPhone(); p != "" {
+		owners.Add(p)
+	}
+}
+
 func isSenderOwner(evt *events.Message) bool {
+	if evt == nil {
+		return false
+	}
 	if evt.Info.IsFromMe {
 		return true
 	}
-	return owners.IsOwner(resolveSenderPhone(evt.Info.Sender)) || owners.IsOwner(evt.Info.Sender)
+	resolved := resolveSenderPhone(evt.Info.Sender)
+	if botPhone := botOwnerPhone(); botPhone != "" {
+		if normalizePhoneNumber(resolved.User) == botPhone || normalizePhoneNumber(evt.Info.Sender.User) == botPhone {
+			return true
+		}
+		if client != nil && client.Store != nil && client.Store.LID.User != "" && evt.Info.Sender.User == client.Store.LID.User {
+			return true
+		}
+	}
+	return owners.IsOwner(resolved) || owners.IsOwner(evt.Info.Sender)
 }
 
 func handleOwnerCommand(evt *events.Message, args []string) string {
-	// Jika belum ada owner sama sekali, izinkan user pertama menambahkan dirinya.
-	if owners.HasAny() && !isSenderOwner(evt) {
+	if !isSenderOwner(evt) {
 		return "Perintah ini khusus untuk *Owner* bot."
 	}
 	if len(args) == 0 {
@@ -119,6 +175,9 @@ func handleOwnerCommand(evt *events.Message, args []string) string {
 		target := extractTargetPhone(evt, strings.Join(args[1:], " "))
 		if target == "" {
 			return "Masukkan nomor yang valid.\nContoh: `/owner del 081234567890`"
+		}
+		if botPhone := botOwnerPhone(); botPhone != "" && normalizePhoneNumber(target) == botPhone {
+			return "Nomor bot otomatis menjadi Owner dan tidak bisa dihapus."
 		}
 		if owners.Del(target) {
 			return "Berhasil menghapus @" + target + " dari daftar Owner."

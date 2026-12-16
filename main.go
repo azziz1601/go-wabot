@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
-	"flag"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -38,22 +40,79 @@ var startTime = time.Now()
 var (
 	voMu          sync.Mutex
 	viewOnceCache = map[string]*waE2E.Message{}
+
+	pairDone      atomic.Bool
+	pairReadyOnce sync.Once
+	pairReadyCh   = make(chan struct{})
 )
 
 func main() {
-	phoneFlag := flag.String("phone", "", "nomor WhatsApp untuk pairing code (contoh: 6281234567890)")
-	flag.Parse()
+	opts := parseCLIArgs(os.Args[1:])
+	dataDir, err := resolveDataDir(opts.DataDir)
+	if err != nil {
+		log.Fatalf("gagal menyiapkan folder data (%s): %v", opts.DataDir, err)
+	}
+	paths := resolveBotPaths(dataDir)
+	migrateLegacyDataFiles(paths)
+
+	owners = NewOwnerManager(paths.OwnersPath)
+	botCfg = NewConfigManager(paths.ConfigPath)
+	gameScores = NewScoreManager(paths.ScoresPath)
+
+	if opts.Help || opts.Version || (opts.Command != "run" && opts.Command != "start" && opts.Command != "pair" && opts.Command != "login") {
+		os.Exit(runCLICommand(opts, paths))
+	}
+
+	if opts.Command == "run" || opts.Command == "start" {
+		if pid := readAlivePID(paths.PIDPath); pid > 0 {
+			fmt.Printf("Bot sudah berjalan di background (PID %d).\nPantau log: go-wabot log\nHentikan  : go-wabot stop\n", pid)
+			return
+		}
+		if !opts.Foreground {
+			if readPairedJID(paths.DBPath) == "" {
+				fmt.Fprintln(os.Stderr, "Belum ada sesi pairing. Jalankan 'go-wabot pair -bg' terlebih dahulu.")
+				os.Exit(1)
+			}
+			pid, err := startDaemon(paths)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "Gagal menjalankan bot di background:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("✅ Bot berjalan di background (PID %d).\nPantau log : go-wabot log\nHentikan   : go-wabot stop\n", pid)
+			return
+		}
+	}
+
+	isPairCmd := opts.Command == "pair" || opts.Command == "login"
+	if isPairCmd {
+		if pid := readAlivePID(paths.PIDPath); pid > 0 {
+			fmt.Fprintf(os.Stderr, "Bot masih berjalan di background (PID %d). Jalankan 'go-wabot stop' terlebih dahulu.\n", pid)
+			os.Exit(1)
+		}
+		if opts.Phone == "" && len(opts.Args) > 0 {
+			opts.Phone = opts.Args[0]
+		}
+		if opts.Reset {
+			removeSessionDB(paths.DBPath)
+		} else if jid := readPairedJID(paths.DBPath); jid != "" {
+			if opts.Background {
+				pid, err := startDaemon(paths)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "Gagal menjalankan bot di background:", err)
+					os.Exit(1)
+				}
+				fmt.Printf("Sudah pairing sebagai %s.\n✅ Bot berjalan di background (PID %d).\nPantau log : go-wabot log\nHentikan   : go-wabot stop\n", jid, pid)
+				return
+			}
+			fmt.Printf("Sudah pairing sebagai %s.\nJalankan 'go-wabot run' untuk memulai di background, atau 'go-wabot pair --reset' untuk ganti nomor.\n", jid)
+			return
+		}
+	}
 
 	ctx := context.Background()
 	logger := waLog.Stdout("WA", "INFO", true)
-	owners = NewOwnerManager("owners.json")
-	botCfg = NewConfigManager("bot_config.json")
 
-	dbPath := strings.TrimSpace(os.Getenv("WA_DB"))
-	if dbPath == "" {
-		dbPath = "whatsmeow.db"
-	}
-	dsn := "file:" + dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	dsn := "file:" + paths.DBPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	rawDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		log.Fatalf("gagal membuka database: %v", err)
@@ -74,9 +133,14 @@ func main() {
 	client = whatsmeow.NewClient(deviceStore, logger)
 	client.AddEventHandler(handleEvent)
 
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
 	if client.Store.ID == nil {
 		// Belum pair: minta nomor HP lalu buat pairing code.
-		phone := readPhoneNumber(*phoneFlag)
+		phone := readPhoneNumber(opts.Phone)
+		owners.Add(phone)
 		if err := client.Connect(); err != nil {
 			log.Fatalf("gagal koneksi: %v", err)
 		}
@@ -91,22 +155,75 @@ func main() {
 		fmt.Println("Masukkan pairing code berikut di WhatsApp (Linked Devices > Link with phone number):")
 		fmt.Println(code)
 	} else {
-		// Sudah pernah pair: langsung connect.
-		if err := client.Connect(); err != nil {
-			log.Fatalf("gagal koneksi: %v", err)
+		// Sudah pernah pair: pastikan nomor bot tercatat sebagai owner lalu connect (retry jika jaringan baru naik saat boot).
+		ensureBotOwner()
+		for {
+			if err := client.Connect(); err == nil {
+				break
+			} else {
+				log.Printf("gagal koneksi (%v), mencoba ulang dalam 5 detik...", err)
+			}
+			select {
+			case <-sigCh:
+				_ = rawDB.Close()
+				removeOwnPIDFile(paths.PIDPath)
+				return
+			case <-time.After(5 * time.Second):
+			}
 		}
+	}
+
+	if isPairCmd && opts.Background {
+		log.Println("menunggu proses pairing & sinkronisasi sesi...")
+		select {
+		case <-pairReadyCh:
+			log.Println("sesi tersinkronisasi, memindahkan bot ke background...")
+			time.Sleep(4 * time.Second)
+			client.Disconnect()
+			_ = rawDB.Close()
+
+			pid, err := startDaemon(paths)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "Pairing berhasil, tetapi gagal pindah ke background:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("✅ Pairing selesai! Bot berjalan di background (PID %d).\nPantau log : go-wabot log\nHentikan   : go-wabot stop\n", pid)
+			return
+		case <-sigCh:
+			client.Disconnect()
+			_ = rawDB.Close()
+			return
+		}
+	}
+
+	if !isPairCmd {
+		_ = writePIDFile(paths.PIDPath, os.Getpid())
 	}
 
 	startOnlineScheduler()
 	startAutoUpdateScheduler()
+	log.Printf("data bot disimpan di: %s", paths.DataDir)
 	log.Println("bot berjalan, tunggu pesan masuk...")
-	select {}
+
+	<-sigCh
+	log.Println("menghentikan bot...")
+	client.Disconnect()
+	_ = rawDB.Close()
+	removeOwnPIDFile(paths.PIDPath)
 }
 
 func handleEvent(evt interface{}) {
 	switch v := evt.(type) {
 	case *events.PairSuccess:
+		owners.Add(v.ID.User)
+		ensureBotOwner()
+		pairDone.Store(true)
 		log.Printf("pairing berhasil sebagai %s", v.ID.String())
+	case *events.Connected:
+		ensureBotOwner()
+		if pairDone.Load() {
+			pairReadyOnce.Do(func() { close(pairReadyCh) })
+		}
 	case *events.Message:
 		if hasViewOnceMedia(v.Message) {
 			cacheLastViewOnce(v.Info.Chat.String(), v.Message)
@@ -159,16 +276,40 @@ func dispatch(evt *events.Message, text string) {
 
 	// --- owner & akses ---
 	case "owner", "owners", "manageowner":
+		if !isOwner {
+			replyQuote(evt, "Perintah ini khusus untuk *Owner* bot.")
+			return
+		}
 		replyQuote(evt, handleOwnerCommand(evt, args))
 	case "private", "privatemode":
+		if !isOwner {
+			replyQuote(evt, "Perintah ini khusus untuk *Owner* bot.")
+			return
+		}
 		replyQuote(evt, handlePrivateCommand(evt, args))
 	case "gc", "group", "aksesgc":
+		if !isOwner {
+			replyQuote(evt, "Perintah ini khusus untuk *Owner* bot.")
+			return
+		}
 		replyQuote(evt, handleGroupAccessCommand(evt, args))
 	case "online":
+		if !isOwner {
+			replyQuote(evt, "Perintah ini khusus untuk *Owner* bot.")
+			return
+		}
 		handleOnlineCommand(evt, args)
 	case "autoupdate":
+		if !isOwner {
+			replyQuote(evt, "Perintah ini khusus untuk *Owner* bot.")
+			return
+		}
 		replyQuote(evt, handleAutoUpdateCommand(evt, args))
 	case "update":
+		if !isOwner {
+			replyQuote(evt, "Perintah ini khusus untuk *Owner* bot.")
+			return
+		}
 		if msg := handleUpdateCommand(evt, args); msg != "" {
 			replyQuote(evt, msg)
 		}
@@ -195,6 +336,10 @@ func dispatch(evt *events.Message, text string) {
 	case "rvo", "viewonce", "vo", "readviewonce", "antiviewonce":
 		handleRVOCommand(ctx, evt)
 	case "swgc":
+		if !isOwner {
+			replyQuote(evt, "Perintah ini khusus untuk *Owner* bot.")
+			return
+		}
 		handleSWGCCommand(ctx, evt, args)
 
 	// --- manajemen grup (hanya owner) ---

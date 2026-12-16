@@ -150,6 +150,13 @@ func (s *ScoreManager) saveLocked() {
 	_ = os.WriteFile(s.path, data, 0o600)
 }
 
+func (s *ScoreManager) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scores = map[string]int{}
+	s.saveLocked()
+}
+
 // --- Active Game Sessions ---
 
 type activeGame struct {
@@ -181,11 +188,14 @@ type activeGame struct {
 var (
 	gamesMu     sync.Mutex
 	activeGames = map[string]*activeGame{}
-	gameScores  = NewScoreManager("game_scores.json")
+	gameScores  *ScoreManager
 )
 
 func handleGameCommand(ctx context.Context, evt *events.Message, cmd string, args []string) bool {
 	initGameDatasets()
+	if gameScores == nil {
+		gameScores = NewScoreManager("game_scores.json")
+	}
 	chatKey := evt.Info.Chat.String()
 	senderPhone := resolveSenderPhone(evt.Info.Sender).User
 
@@ -465,6 +475,9 @@ func handleGameCommand(ctx context.Context, evt *events.Message, cmd string, arg
 }
 
 func handleGameChatAnswer(evt *events.Message, text string) bool {
+	if gameScores == nil {
+		gameScores = NewScoreManager("game_scores.json")
+	}
 	chatKey := evt.Info.Chat.String()
 	gamesMu.Lock()
 	g, ok := activeGames[chatKey]

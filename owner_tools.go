@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -480,26 +481,47 @@ func triggerRestartAfterReply() {
 	restartSelf(exe)
 }
 
+type releaseMeta struct {
+	SHA    string `json:"sha"`
+	SHA256 string `json:"sha256"`
+	URL    string `json:"url"`
+}
+
+func fetchReleaseMeta() (*releaseMeta, error) {
+	body, _, err := downloadURLBytes(releaseJSON, 1024*1024, "")
+	if err != nil {
+		return nil, err
+	}
+	var rel releaseMeta
+	if err := json.Unmarshal(body, &rel); err != nil {
+		return nil, err
+	}
+	if rel.SHA == "" {
+		return nil, fmt.Errorf("release.json tidak memiliki field sha")
+	}
+	return &rel, nil
+}
+
+func resolveExecutablePath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil && real != "" {
+		return real, nil
+	}
+	return exe, nil
+}
+
 func checkAndApplyUpdate(manual bool) (string, bool, error) {
 	if !updateMu.TryLock() {
 		return "Proses update sedang berjalan.", false, nil
 	}
 	defer updateMu.Unlock()
 
-	body, _, err := downloadURLBytes(releaseJSON, 1024*1024, "")
+	rel, err := fetchReleaseMeta()
 	if err != nil {
 		return "", false, err
-	}
-	var rel struct {
-		SHA    string `json:"sha"`
-		SHA256 string `json:"sha256"`
-		URL    string `json:"url"`
-	}
-	if err := json.Unmarshal(body, &rel); err != nil {
-		return "", false, err
-	}
-	if rel.SHA == "" {
-		return "", false, fmt.Errorf("release.json tidak memiliki field sha")
 	}
 	if buildSHA != "dev" && strings.EqualFold(rel.SHA, buildSHA) {
 		return fmt.Sprintf("Sudah menggunakan versi terbaru (`%s`).", shortSHA(buildSHA)), false, nil
@@ -522,7 +544,7 @@ func checkAndApplyUpdate(manual bool) (string, bool, error) {
 			return "", false, fmt.Errorf("verifikasi SHA256 gagal")
 		}
 	}
-	exe, err := os.Executable()
+	exe, err := resolveExecutablePath()
 	if err != nil {
 		return "", false, err
 	}
