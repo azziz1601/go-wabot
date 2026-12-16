@@ -1,9 +1,12 @@
 # binary
 go-wabot
 
-# database sesi whatsmeow
+# database & state bot
 whatsmeow.db
 whatsmeow.db-*
+owners.json
+bot_config.json
+game_scores.json
 
 # editor
 .idea/
