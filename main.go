@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"flag"
 	"fmt"
 	"log"
+	"os"
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -28,6 +32,9 @@ var owners *OwnerManager
 var startTime = time.Now()
 
 func main() {
+	phoneFlag := flag.String("phone", "", "nomor WhatsApp untuk pairing code (contoh: 6281234567890)")
+	flag.Parse()
+
 	ctx := context.Background()
 	logger := waLog.Stdout("WA", "INFO", true)
 	owners = NewOwnerManager("owners.json")
@@ -46,19 +53,21 @@ func main() {
 	client.AddEventHandler(handleEvent)
 
 	if client.Store.ID == nil {
-		// Belum pair: tampilkan QR untuk discan.
-		qrChan, _ := client.GetQRChannel(ctx)
+		// Belum pair: minta nomor HP lalu buat pairing code.
+		phone := readPhoneNumber(*phoneFlag)
 		if err := client.Connect(); err != nil {
 			log.Fatalf("gagal koneksi: %v", err)
 		}
-		for evt := range qrChan {
-			if evt.Event == "code" {
-				fmt.Println("Scan QR berikut dengan WhatsApp (Linked Devices):")
-				fmt.Println(evt.Code)
-			} else {
-				log.Println("QR event:", evt.Event)
-			}
+
+		// Tunggu sebentar agar koneksi websocket & handshake siap sebelum request pairing code.
+		time.Sleep(1 * time.Second)
+
+		code, err := client.PairPhone(ctx, phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+		if err != nil {
+			log.Fatalf("gagal membuat pairing code: %v", err)
 		}
+		fmt.Println("Masukkan pairing code berikut di WhatsApp (Linked Devices > Link with phone number):")
+		fmt.Println(code)
 	} else {
 		// Sudah pernah pair: langsung connect.
 		if err := client.Connect(); err != nil {
@@ -72,6 +81,8 @@ func main() {
 
 func handleEvent(evt interface{}) {
 	switch v := evt.(type) {
+	case *events.PairSuccess:
+		log.Printf("pairing berhasil sebagai %s", v.ID.String())
 	case *events.Message:
 		from := v.Info.Sender.String()
 		text := extractText(v.Message)
@@ -209,6 +220,34 @@ func humanBytes(b uint64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+func readPhoneNumber(fromFlag string) string {
+	raw := strings.TrimSpace(fromFlag)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("WA_PHONE"))
+	}
+	if raw == "" {
+		fmt.Print("Masukkan nomor WhatsApp (dengan kode negara, contoh 6281234567890): ")
+		reader := bufio.NewReader(os.Stdin)
+		line, err := reader.ReadString('\n')
+		if err != nil && len(line) == 0 {
+			log.Fatalf("gagal membaca nomor: %v", err)
+		}
+		raw = strings.TrimSpace(line)
+	}
+
+	var b strings.Builder
+	for _, r := range raw {
+		if unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	phone := b.String()
+	if phone == "" {
+		log.Fatal("nomor WhatsApp tidak valid")
+	}
+	return phone
 }
 
 func reply(to types.JID, text string) {
