@@ -13,6 +13,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GOOS: linux
       GOARCH: amd64
@@ -46,13 +48,38 @@ jobs:
         run: go vet ./...
 
       - name: Build (linux/amd64, static & stripped)
-        run: go build -trimpath -buildvcs=false -ldflags="-s -w" -o go-wabot .
+        run: go build -trimpath -buildvcs=false -ldflags="-s -w -X main.buildSHA=${{ github.sha }}" -o go-wabot .
 
       - name: Compress binary (UPX)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends upx-ucl
           upx -9 go-wabot
           ls -lh go-wabot
+
+      - name: Generate release.json
+        run: |
+          cp go-wabot go-wabot-linux-amd64
+          BIN_SHA256=$(sha256sum go-wabot-linux-amd64 | awk '{print $1}')
+          cat <<EOF > release.json
+          {
+            "sha": "${{ github.sha }}",
+            "sha256": "${BIN_SHA256}",
+            "url": "https://github.com/${{ github.repository }}/releases/download/latest/go-wabot-linux-amd64"
+          }
+          EOF
+          cat release.json
+
+      - name: Publish latest release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --title "Latest Build (${GITHUB_SHA::7})" --notes "Auto-built commit ${GITHUB_SHA}"
+            gh release upload latest go-wabot-linux-amd64 release.json --clobber
+          else
+            gh release create latest go-wabot-linux-amd64 release.json --title "Latest Build (${GITHUB_SHA::7})" --notes "Auto-built commit ${GITHUB_SHA}"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

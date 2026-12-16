@@ -63,9 +63,10 @@ func botMemoryStat() string {
 func pingDetail(ctx context.Context, start time.Time) string {
 	groups, _ := client.GetJoinedGroups(ctx)
 	return fmt.Sprintf(
-		"pong!\n• Latensi  : %s\n• Uptime   : %s\n• Grup     : %d\n• Owner    : %d\n• Goroutine: %d\n• Memori   : %s\n• Go       : %s",
+		"pong!\n• Latensi  : %s\n• Uptime   : %s\n• Build    : %s\n• Grup     : %d\n• Owner    : %d\n• Goroutine: %d\n• Memori   : %s\n• Go       : %s",
 		time.Since(start).Round(time.Millisecond),
 		formatUptime(time.Since(startTime)),
+		shortSHA(buildSHA),
 		len(groups),
 		len(owners.List()),
 		runtime.NumGoroutine(),
@@ -96,7 +97,7 @@ func handleHelpCommand(evt *events.Message) string {
 • ` + "`/private on|off`" + ` — Atur akses private
 • ` + "`/owner add|del|list`" + ` — Kelola owner
 • ` + "`/autoupdate on|off`" + ` — Toggle auto-update
-• ` + "`/update webhook auto|<url>`" + ` / ` + "`now`" + ` — Update bot
+• ` + "`/update now`" + ` — Update bot sekarang
 • ` + "`/gi /invite /add /remove /promote /demote /leave`" + ` — Admin grup
 `
 	}

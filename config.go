@@ -23,7 +23,6 @@ type BotConfig struct {
 	AllowGroups     []string         `json:"allow_groups"`
 	BlockGroups     []string         `json:"block_groups"`
 	AutoUpdate      bool             `json:"autoupdate"`
-	WebhookURL      string           `json:"webhook_url"`
 	OnlineSchedules []OnlineSchedule `json:"online_schedules"`
 }
 
@@ -159,13 +158,6 @@ func (c *ConfigManager) SetAutoUpdate(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cfg.AutoUpdate = on
-	c.saveLocked()
-}
-
-func (c *ConfigManager) SetWebhookURL(u string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cfg.WebhookURL = u
 	c.saveLocked()
 }
 

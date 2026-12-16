@@ -12,17 +12,24 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
+var buildSHA = "dev"
+
+var updateMu sync.Mutex
+
 const (
-	ffBaseURL    = "https://freefirejornal.com"
-	ffRefererURL = "https://freefirejornal.com/descubra-quem-esta-online-no-free-fire-e-com-quem-esta-jogando-via-id/"
-	ffUserAgent  = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36"
-	releaseJSON  = "https://github.com/azziz1601/go-wabot/releases/download/latest/release.json"
+	ffBaseURL        = "https://freefirejornal.com"
+	ffRefererURL     = "https://freefirejornal.com/descubra-quem-esta-online-no-free-fire-e-com-quem-esta-jogando-via-id/"
+	ffUserAgent      = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36"
+	releaseJSON      = "https://github.com/azziz1601/go-wabot/releases/download/latest/release.json"
+	releaseBinURL    = "https://github.com/azziz1601/go-wabot/releases/download/latest/go-wabot-linux-amd64"
+	updateInterval   = 10 * time.Minute
 )
 
 // --- Free Fire Online Checker (/online) ---
@@ -379,6 +386,17 @@ func startOnlineScheduler() {
 
 // --- AutoUpdate & Update (/autoupdate & /update) ---
 
+func shortSHA(sha string) string {
+	sha = strings.TrimSpace(sha)
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	if sha == "" {
+		return "dev"
+	}
+	return sha
+}
+
 func handleAutoUpdateCommand(evt *events.Message, args []string) string {
 	if !isSenderOwner(evt) {
 		return "Perintah ini khusus untuk *Owner* bot."
@@ -388,12 +406,12 @@ func handleAutoUpdateCommand(evt *events.Message, args []string) string {
 		if botCfg.Snapshot().AutoUpdate {
 			state = "ON"
 		}
-		return fmt.Sprintf("Auto-update saat ini: *%s*\nGunakan `/autoupdate on|off`", state)
+		return fmt.Sprintf("Auto-update saat ini: *%s*\nBuild: `%s`\nGunakan `/autoupdate on|off`", state, shortSHA(buildSHA))
 	}
 	switch strings.ToLower(args[0]) {
 	case "on", "1", "true":
 		botCfg.SetAutoUpdate(true)
-		return "Auto-update *AKTIF*."
+		return fmt.Sprintf("Auto-update *AKTIF* (cek otomatis tiap %d menit).", int(updateInterval.Minutes()))
 	case "off", "0", "false":
 		botCfg.SetAutoUpdate(false)
 		return "Auto-update *NONAKTIF*."
@@ -408,30 +426,69 @@ func handleUpdateCommand(evt *events.Message, args []string) string {
 	}
 	if len(args) == 0 {
 		snap := botCfg.Snapshot()
-		return fmt.Sprintf("*UPDATE BOT*\n• AutoUpdate: `%v`\n• Webhook: `%s`\n\nGunakan:\n• `/update now`\n• `/update webhook auto|<url>`", snap.AutoUpdate, snap.WebhookURL)
+		return fmt.Sprintf("*UPDATE BOT*\n• Build: `%s`\n• AutoUpdate: `%v`\n\nGunakan `/update now` untuk cek dan terapkan update sekarang.", shortSHA(buildSHA), snap.AutoUpdate)
 	}
-	switch strings.ToLower(args[0]) {
-	case "webhook":
-		if len(args) < 2 {
-			return "Gunakan: `/update webhook auto|<url>`"
-		}
-		botCfg.SetWebhookURL(args[1])
-		return "Webhook update diset ke: `" + args[1] + "`"
-	case "now":
-		msg, err := checkAndApplyUpdate()
+	if strings.EqualFold(args[0], "now") {
+		reactMsg(evt, "⏳")
+		msg, updated, err := checkAndApplyUpdate(true)
 		if err != nil {
 			return "❌ Cek update gagal: " + err.Error()
 		}
+		if updated {
+			replyQuote(evt, msg)
+			go triggerRestartAfterReply()
+			return ""
+		}
+		reactMsg(evt, "✅")
 		return msg
-	default:
-		return "Gunakan `/update now` atau `/update webhook auto|<url>`"
 	}
+	return "Gunakan `/update now`"
 }
 
-func checkAndApplyUpdate() (string, error) {
+func startAutoUpdateScheduler() {
+	go func() {
+		for {
+			time.Sleep(updateInterval)
+			if client == nil || !client.IsConnected() {
+				continue
+			}
+			if !botCfg.Snapshot().AutoUpdate || buildSHA == "dev" {
+				continue
+			}
+			msg, updated, err := checkAndApplyUpdate(false)
+			if err != nil {
+				log.Printf("auto-update cek gagal: %v", err)
+				continue
+			}
+			if updated {
+				for _, num := range owners.List() {
+					reply(types.NewJID(num, types.DefaultUserServer), msg)
+				}
+				triggerRestartAfterReply()
+			}
+		}
+	}()
+}
+
+func triggerRestartAfterReply() {
+	time.Sleep(1 * time.Second)
+	exe, err := os.Executable()
+	if err != nil {
+		os.Exit(0)
+	}
+	log.Println("memuat ulang bot dengan binary baru...")
+	restartSelf(exe)
+}
+
+func checkAndApplyUpdate(manual bool) (string, bool, error) {
+	if !updateMu.TryLock() {
+		return "Proses update sedang berjalan.", false, nil
+	}
+	defer updateMu.Unlock()
+
 	body, _, err := downloadURLBytes(releaseJSON, 1024*1024, "")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var rel struct {
 		SHA    string `json:"sha"`
@@ -439,32 +496,43 @@ func checkAndApplyUpdate() (string, error) {
 		URL    string `json:"url"`
 	}
 	if err := json.Unmarshal(body, &rel); err != nil {
-		return "", err
+		return "", false, err
 	}
-	if rel.URL == "" {
-		return "Rilis terbaru ditemukan (`" + rel.SHA + "`), tetapi URL binary belum tersedia.", nil
+	if rel.SHA == "" {
+		return "", false, fmt.Errorf("release.json tidak memiliki field sha")
 	}
-	binBytes, _, err := downloadURLBytes(rel.URL, 100*1024*1024, "")
+	if buildSHA != "dev" && strings.EqualFold(rel.SHA, buildSHA) {
+		return fmt.Sprintf("Sudah menggunakan versi terbaru (`%s`).", shortSHA(buildSHA)), false, nil
+	}
+	if !manual && buildSHA == "dev" {
+		return "Mode dev (`buildSHA=dev`), auto-update dilewati.", false, nil
+	}
+
+	binURL := strings.TrimSpace(rel.URL)
+	if binURL == "" {
+		binURL = releaseBinURL
+	}
+	binBytes, _, err := downloadURLBytes(binURL, 100*1024*1024, "")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if rel.SHA256 != "" {
 		sum := sha256.Sum256(binBytes)
 		if !strings.EqualFold(hex.EncodeToString(sum[:]), rel.SHA256) {
-			return "", fmt.Errorf("verifikasi SHA256 gagal")
+			return "", false, fmt.Errorf("verifikasi SHA256 gagal")
 		}
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	tmpPath := exe + ".new"
 	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err := os.Rename(tmpPath, exe); err != nil {
-		return "", err
+		_ = os.Remove(tmpPath)
+		return "", false, err
 	}
-	log.Println("binary diperbarui, silakan restart service untuk memuat versi baru")
-	return "✅ Binary diperbarui (`" + rel.SHA + "`). Restart service/proses untuk memakai versi baru.", nil
+	return fmt.Sprintf("✅ Bot diperbarui ke versi `%s` (dari `%s`). Memuat ulang...", shortSHA(rel.SHA), shortSHA(buildSHA)), true, nil
 }

@@ -89,6 +89,7 @@ func main() {
 	}
 
 	startOnlineScheduler()
+	startAutoUpdateScheduler()
 	log.Println("bot berjalan, tunggu pesan masuk...")
 	select {}
 }
@@ -159,7 +160,9 @@ func dispatch(evt *events.Message, text string) {
 	case "autoupdate":
 		replyQuote(evt, handleAutoUpdateCommand(evt, args))
 	case "update":
-		replyQuote(evt, handleUpdateCommand(evt, args))
+		if msg := handleUpdateCommand(evt, args); msg != "" {
+			replyQuote(evt, msg)
+		}
 
 	// --- downloader ---
 	case "yt", "ytmp4", "youtube":
